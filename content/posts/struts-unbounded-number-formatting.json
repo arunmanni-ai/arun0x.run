@@ -1,0 +1,240 @@
+{
+  "slug": "struts-unbounded-number-formatting",
+  "title": "Ten bytes to OutOfMemoryError: CVE-2026-133641 in Apache Struts",
+  "description": "A request-derived BigDecimal is expanded in full by Struts code that applies no digit bound, while the bound it needs sits private in a neighbouring class.",
+  "date": "2026-11-30",
+  "status": "published",
+  "tags": [
+    "apache struts",
+    "java",
+    "denial of service",
+    "cve"
+  ],
+  "blocks": [
+    {
+      "type": "heading",
+      "id": "summary",
+      "text": "Summary"
+    },
+    {
+      "type": "paragraph",
+      "text": "Apache Struts published S2-085 today with CVE-2026-133641. I reported it privately on 1 November, the PMC confirmed it as a vulnerability two days later, and the fix shipped in 7.5.0 and 6.13.0."
+    },
+    {
+      "type": "paragraph",
+      "text": "The bug is easy to state. A request parameter of ten bytes becomes a BigDecimal with a very large negative scale at no cost at all. The object itself stays tiny. Framework code then formats it in full, and the ten bytes become twenty-six million characters. Add one byte to the parameter and the JVM runs out of heap inside the framework's own text provider."
+    },
+    {
+      "type": "paragraph",
+      "text": "What made this worth reporting was not the amplification on its own. It was where the bound was. Struts already had the exact check this needs, written a few days earlier for a different path, sitting private in a class that nothing else can reach."
+    },
+    {
+      "type": "heading",
+      "id": "how-the-number-gets-large",
+      "text": "How the number gets large"
+    },
+    {
+      "type": "paragraph",
+      "text": "NumberConverter parses incoming parameters with DecimalFormat and setParseBigDecimal(true), which requires the whole string to be consumed:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "protected Object convertToBigDecimal(Map<String, Object> context, String stringValue) {\n    Locale locale = getLocale(context);\n\n    NumberFormat format = getNumberFormat(locale);\n    if (format instanceof DecimalFormat) {\n        ((DecimalFormat) format).setParseBigDecimal(true);\n        ...\n    }\n    ParsePosition parsePosition = new ParsePosition(0);\n    Number number = format.parse(stringValue, parsePosition);"
+    },
+    {
+      "type": "paragraph",
+      "text": "1E20000000 is consumed in full and gives precision=1, scale=-20000000. Ten bytes, one significant digit, and an exponent that costs nothing to carry. Nothing has been allocated yet. The expansion only happens when something asks for the decimal expansion in text."
+    },
+    {
+      "type": "heading",
+      "id": "the-bound-that-already-existed",
+      "text": "The bound that already existed"
+    },
+    {
+      "type": "paragraph",
+      "text": "On 31 October, WW-5828 added a digit limit to StringConverter for exactly this shape of value:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "private static final int MAX_INTEGER_DIGITS = 340;\n\nprotected String convertToString(Locale locale, Object value) {\n    if (value instanceof BigDecimal decimal && integerDigits(decimal) > MAX_INTEGER_DIGITS) {\n        return decimal.toString();\n    }\n    if (value instanceof Number) {\n        NumberFormat format = NumberFormat.getNumberInstance(locale);"
+    },
+    {
+      "type": "paragraph",
+      "text": "Both the constant and the integerDigits() helper are private to that class. Every other place in the framework that formats a request-derived number has no way to honour them, and two of those places do the same work without any bound at all."
+    },
+    {
+      "type": "heading",
+      "id": "sink-one-the-number-tag",
+      "text": "Sink one: the number tag"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "public boolean end(Writer writer, String body) {\n    java.lang.Number number = findNumberName();\n\n    if (number != null) {\n        NumberFormat format = getNumberFormat();\n        findCurrency(format);\n        setNumberFormatParameters(format);\n        setRoundingMode(format);\n\n        String msg = format.format(number);"
+    },
+    {
+      "type": "paragraph",
+      "text": "findNumberName() pulls the value straight off the value stack with no conversion, so the BigDecimal arrives exactly as parsed. The only thing that could bound the output here is an integer-digit limit, and that is applied only when the JSP author set the attribute:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "private void setNumberFormatParameters(NumberFormat format) {\n    ...\n    if (maximumIntegerDigits != null) {\n        format.setMaximumIntegerDigits(maximumIntegerDigits);\n    }"
+    },
+    {
+      "type": "paragraph",
+      "text": "Unset, DecimalFormat keeps its default maximumIntegerDigits of Integer.MAX_VALUE. Grouping is left on too unless the tag turns it off, so the rendered string is about a third larger again than the digit count. A tag with nothing but a name attribute, which is how the tag is documented and how it is normally written, is the unbounded case."
+    },
+    {
+      "type": "heading",
+      "id": "sink-two-localized-messages",
+      "text": "Sink two: localized messages"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "protected String formatWithNullDetection(MessageFormat mf, Object[] args) {\n    String message = mf.format(args);"
+    },
+    {
+      "type": "paragraph",
+      "text": "MessageFormat hands a numeric argument to NumberFormat.getInstance(locale), with the same unbounded default. That is reached by getText(key, args), by the text tag with a param, and by the validation framework, which resolves message parameters off the stack and passes the raw object through:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "Object val = stack.findValue(messageParameter);\nparsedMessageParameters.add(val);"
+    },
+    {
+      "type": "paragraph",
+      "text": "The validation path is the one I would use. The application never renders the attacker's value anywhere. It rejects it, and the rejection message interpolates the field that was rejected. Any range or expression validator will refuse 1E20000000 happily, and build a twenty-six million character error string while refusing it."
+    },
+    {
+      "type": "heading",
+      "id": "the-json-plugin",
+      "text": "The JSON plugin reaches the same state"
+    },
+    {
+      "type": "paragraph",
+      "text": "A JSON request body never passes through NumberConverter. JSONPopulator constructs the BigDecimal itself:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "} else if (BigDecimal.class.equals(clazz)) {\n    return new BigDecimal(value.toString());"
+    },
+    {
+      "type": "paragraph",
+      "text": "Same value, same scale, same sinks. The reproduction asserts that both entry points produce an identical object, which is why the test lives in the JSON plugin module: it is the one place that sees both struts2-core and the plugin."
+    },
+    {
+      "type": "heading",
+      "id": "measurements",
+      "text": "Measurements"
+    },
+    {
+      "type": "paragraph",
+      "text": "One self-contained JUnit test, no servlet container and no network. Default heap for the project's own test run is 1536 MB."
+    },
+    {
+      "type": "code",
+      "language": "text",
+      "text": "payload: \"1E20000000\"  (10 bytes, no URL-encoding required)\n  ENTRY 1 form parameter  -> NumberConverter  : precision=1 scale=-20000000\n  ENTRY 2 JSON body       -> JSONPopulator    : precision=1 scale=-20000000\n  StringConverter (bounded by WW-5828)                        11 chars      0 ms  BOUNDED\n  <s:number name=\"amount\"/>                           26,666,667 chars    823 ms  UNBOUNDED\n  getText(key, {amount})  /  <s:text><s:param/>       26,666,674 chars    809 ms  UNBOUNDED\n  validation error message (value only REJECTED)      26,666,704 chars    854 ms  UNBOUNDED\n  5 numeric fields in ONE request                    133,333,520 chars   3935 ms  UNBOUNDED"
+    },
+    {
+      "type": "paragraph",
+      "text": "Same file, one more byte in the parameter:"
+    },
+    {
+      "type": "code",
+      "language": "text",
+      "text": "payload: \"1E200000000\"  (11 bytes)\n  StringConverter (bounded by WW-5828)                        12 chars      0 ms  BOUNDED\n  <s:number name=\"amount\"/>                          266,666,667 chars   7218 ms  UNBOUNDED\n\njava.lang.OutOfMemoryError: Java heap space\n    at org.apache.struts2.text.TextProviderSupport.getText(TextProviderSupport.java:219)\n    at org.apache.struts2.ActionSupport.getText(ActionSupport.java:138)\n    at org.apache.struts2.validator.DelegatingValidatorContext.getText(DelegatingValidatorContext.java:164)"
+    },
+    {
+      "type": "paragraph",
+      "text": "Two details that matter more than the ratio. The attacker never receives any of this: the string is assembled inside format.format() before a byte is written out, so the connection can be dropped the moment the request is sent and the server still pays in full. And the request is ten bytes in an entirely ordinary shape, so request-size limits, proxy body limits and rate limiting are all sized against something this does not use."
+    },
+    {
+      "type": "heading",
+      "id": "retention",
+      "text": "The message can be made to persist"
+    },
+    {
+      "type": "paragraph",
+      "text": "The amplified string does not have to be transient. With the store interceptor in the stack, a normal thing to have in a redirect-after-post flow, field errors are written into the HTTP session. The storage mode is read from a request parameter, and the switch is on by default:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "private boolean allowRequestParameterSwitch = true;\nprivate String requestParameterSwitch = \"operationMode\";\nprivate String operationMode = NONE;"
+    },
+    {
+      "type": "paragraph",
+      "text": "So the attacker chooses retention. In the test the mode is set only through the request parameter, never through configuration, and the field errors appear in the session map at around 50 MB resident. That entry serializes to 26,667,151 bytes, which is what a persistent session manager writes to disk and what a replicated cluster pushes to every node."
+    },
+    {
+      "type": "heading",
+      "id": "ruled-out",
+      "text": "What I ruled out"
+    },
+    {
+      "type": "paragraph",
+      "text": "Listed so nobody repeats the walk:"
+    },
+    {
+      "type": "list",
+      "items": [
+        "Locale control. request_locale is attacker-settable through I18nInterceptor and only validated against available locales, so the choice is free. Ten locales including en-IN, hi-IN and bn-IN all produce 1.333x the digit count. No advantage.",
+        "TextParseUtil.translateVariables over the amplified message. OgnlTextParser does two linear indexOf scans; the quadratic substring-and-concatenate path only runs on a match, and the content is digits and separators.",
+        "JSON and XSLT output. StrutsJSONWriter.add() is buf.append(obj) and StringAdapter.getStringValue() is toString(), both compact for this value.",
+        "The template layer. UIBean.getValueClassType() returns String.class and the property tag resolves with String.class, so form fields and ordinary property rendering go through the bounded StringConverter.",
+        "A trust-boundary crossing. The output is digits and grouping separators, the expression-length cap is 256, and nothing I traced interprets it. I did not find a path past resource consumption."
+      ]
+    },
+    {
+      "type": "heading",
+      "id": "fix",
+      "text": "Fix"
+    },
+    {
+      "type": "paragraph",
+      "text": "I did not send a patch with the report, since SECURITY.md treats a fix as a disclosure. The approach I proposed was to lift MAX_INTEGER_DIGITS and integerDigits() out of StringConverter into a small stateless control in core and have every formatting site use it, so that the fourth path somebody adds later inherits the bound instead of repeating this."
+    },
+    {
+      "type": "paragraph",
+      "text": "Three things look like the obvious fix and are not. setMaximumIntegerDigits is not one: DecimalFormat honours it by dropping leading digits rather than rounding, so the application renders a numerically wrong amount. The size test has to be arithmetic on precision() and scale() in long, never a toString() length, or the check allocates the string it exists to prevent. And nothing can be cached per locale, because a formatter cache is how S2-074 and S2-078 happened."
+    },
+    {
+      "type": "paragraph",
+      "text": "For the message path specifically, substituting a compact String for the oversized argument breaks any message using {0,number}, because MessageFormat throws IllegalArgumentException when a number format element gets a String. Installing a delegating format at that argument index with setFormatByArgumentIndex passes through unchanged below the bound and emits the compact form above it. The cached MessageFormat is already cloned per call, so mutating the clone stays per-request."
+    },
+    {
+      "type": "heading",
+      "id": "timeline",
+      "text": "Timeline"
+    },
+    {
+      "type": "list",
+      "items": [
+        "1 November 2026: reported to security@struts.apache.org with a self-contained reproduction.",
+        "3 November 2026: confirmed as a vulnerability under the Struts security process.",
+        "30 November 2026: S2-085 and CVE-2026-133641 published. Fixed in 7.5.0 and 6.13.0."
+      ]
+    },
+    {
+      "type": "paragraph",
+      "text": "Struts handles security fixes privately from start to finish, so there is no public pull request to point at for this one. Lukasz Lenart handled the report, and the turnaround on it was quick."
+    },
+    {
+      "type": "heading",
+      "id": "references",
+      "text": "References"
+    },
+    {
+      "type": "link",
+      "href": "https://cwiki.apache.org/confluence/display/WW/S2-085",
+      "text": "Apache Struts security bulletin S2-085"
+    }
+  ]
+}
