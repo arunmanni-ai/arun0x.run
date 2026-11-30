@@ -15,17 +15,17 @@
 <meta property="og:description" content="A request-derived BigDecimal is expanded in full by Struts code that applies no digit bound, while the bound it needs sits private in a neighbouring class.">
 <meta property="og:url" content="https://arun0x.run/archive/struts-unbounded-number-formatting/">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/styles.css?v=f0709089eb05">
+<link rel="stylesheet" href="/assets/styles.css?v=62f93e154afa">
 
-<script src="/assets/site.js?v=efee628b4fdb" defer></script>
+<script src="/assets/site.js?v=d26a7c15903b" defer></script>
 </head>
-<body><div class="page-shell"><a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="brand" href="/" aria-label="arun0x.run home">arun<span class="zero">0</span>x.run</a><nav class="site-nav" aria-label="Main navigation"><a href="/archive/" aria-current="page">Archive</a><a href="/notes/">Notes</a><a href="/about/">About</a></nav></header><main id="main" class="page-main"><a class="back-link" href="/archive/">← Back to archive</a><div class="page-heading"><p class="eyebrow"><time datetime="2026-11-30">2026-11-30</time> / 8 min read / apache struts · java · denial of service · cve</p><h1>Ten bytes to OutOfMemoryError: CVE-2026-133641 in Apache Struts</h1><p class="lede">A request-derived BigDecimal is expanded in full by Struts code that applies no digit bound, while the bound it needs sits private in a neighbouring class.</p></div><div class="article-layout"><article class="prose" aria-label="Ten bytes to OutOfMemoryError: CVE-2026-133641 in Apache Struts"><h2 id="section-summary">Summary</h2>
+<body><div class="page-shell"><div class="page-band" aria-hidden="true"><img src="/assets/archive-small.webp" width="960" height="640" alt="" loading="lazy" decoding="async"></div><a class="skip-link" href="#main">Skip to content</a><header class="site-header"><a class="brand" href="/" aria-label="arun0x.run home">arun<span class="zero">0</span>x.run</a><nav class="site-nav" aria-label="Main navigation"><a href="/archive/" aria-current="page">Archive</a><a href="/notes/">Notes</a><a href="/about/">About</a></nav></header><main id="main" class="page-main"><a class="back-link" href="/archive/">← Back to archive</a><div class="page-heading"><p class="eyebrow"><time datetime="2026-11-30">2026-11-30</time> / 8 min read / apache struts · java · denial of service · cve</p><h1>Ten bytes to OutOfMemoryError: CVE-2026-133641 in Apache Struts</h1><p class="lede">A request-derived BigDecimal is expanded in full by Struts code that applies no digit bound, while the bound it needs sits private in a neighbouring class.</p></div><div class="article-layout"><article class="prose" aria-label="Ten bytes to OutOfMemoryError: CVE-2026-133641 in Apache Struts"><h2 id="section-summary">Summary</h2>
 <p>Apache Struts published S2-085 today with CVE-2026-133641. I reported it privately on 1 November, the PMC confirmed it as a vulnerability two days later, and the fix shipped in 7.5.0 and 6.13.0.</p>
 <p>The bug is easy to state. A request parameter of ten bytes becomes a BigDecimal with a very large negative scale at no cost at all. The object itself stays tiny. Framework code then formats it in full, and the ten bytes become twenty-six million characters. Add one byte to the parameter and the JVM runs out of heap inside the framework&#39;s own text provider.</p>
 <p>What made this worth reporting was not the amplification on its own. It was where the bound was. Struts already had the exact check this needs, written a few days earlier for a different path, sitting private in a class that nothing else can reach.</p>
 <h2 id="section-how-the-number-gets-large">How the number gets large</h2>
 <p>NumberConverter parses incoming parameters with DecimalFormat and setParseBigDecimal(true), which requires the whole string to be consumed:</p>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>protected Object convertToBigDecimal(Map&lt;String, Object&gt; context, String stringValue) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>protected Object convertToBigDecimal(Map&lt;String, Object&gt; context, String stringValue) {
     Locale locale = getLocale(context);
 
     NumberFormat format = getNumberFormat(locale);
@@ -38,7 +38,7 @@
 <p>1E20000000 is consumed in full and gives precision=1, scale=-20000000. Ten bytes, one significant digit, and an exponent that costs nothing to carry. Nothing has been allocated yet. The expansion only happens when something asks for the decimal expansion in text.</p>
 <h2 id="section-the-bound-that-already-existed">The bound that already existed</h2>
 <p>On 31 October, WW-5828 added a digit limit to StringConverter for exactly this shape of value:</p>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>private static final int MAX_INTEGER_DIGITS = 340;
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>private static final int MAX_INTEGER_DIGITS = 340;
 
 protected String convertToString(Locale locale, Object value) {
     if (value instanceof BigDecimal decimal &amp;&amp; integerDigits(decimal) &gt; MAX_INTEGER_DIGITS) {
@@ -48,7 +48,7 @@ protected String convertToString(Locale locale, Object value) {
         NumberFormat format = NumberFormat.getNumberInstance(locale);</code></pre></div>
 <p>Both the constant and the integerDigits() helper are private to that class. Every other place in the framework that formats a request-derived number has no way to honour them, and two of those places do the same work without any bound at all.</p>
 <h2 id="section-sink-one-the-number-tag">Sink one: the number tag</h2>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>public boolean end(Writer writer, String body) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>public boolean end(Writer writer, String body) {
     java.lang.Number number = findNumberName();
 
     if (number != null) {
@@ -59,27 +59,27 @@ protected String convertToString(Locale locale, Object value) {
 
         String msg = format.format(number);</code></pre></div>
 <p>findNumberName() pulls the value straight off the value stack with no conversion, so the BigDecimal arrives exactly as parsed. The only thing that could bound the output here is an integer-digit limit, and that is applied only when the JSP author set the attribute:</p>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>private void setNumberFormatParameters(NumberFormat format) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>private void setNumberFormatParameters(NumberFormat format) {
     ...
     if (maximumIntegerDigits != null) {
         format.setMaximumIntegerDigits(maximumIntegerDigits);
     }</code></pre></div>
 <p>Unset, DecimalFormat keeps its default maximumIntegerDigits of Integer.MAX_VALUE. Grouping is left on too unless the tag turns it off, so the rendered string is about a third larger again than the digit count. A tag with nothing but a name attribute, which is how the tag is documented and how it is normally written, is the unbounded case.</p>
 <h2 id="section-sink-two-localized-messages">Sink two: localized messages</h2>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>protected String formatWithNullDetection(MessageFormat mf, Object[] args) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>protected String formatWithNullDetection(MessageFormat mf, Object[] args) {
     String message = mf.format(args);</code></pre></div>
 <p>MessageFormat hands a numeric argument to NumberFormat.getInstance(locale), with the same unbounded default. That is reached by getText(key, args), by the text tag with a param, and by the validation framework, which resolves message parameters off the stack and passes the raw object through:</p>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>Object val = stack.findValue(messageParameter);
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>Object val = stack.findValue(messageParameter);
 parsedMessageParameters.add(val);</code></pre></div>
 <p>The validation path is the one I would use. The application never renders the attacker&#39;s value anywhere. It rejects it, and the rejection message interpolates the field that was rejected. Any range or expression validator will refuse 1E20000000 happily, and build a twenty-six million character error string while refusing it.</p>
 <h2 id="section-the-json-plugin">The JSON plugin reaches the same state</h2>
 <p>A JSON request body never passes through NumberConverter. JSONPopulator constructs the BigDecimal itself:</p>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>} else if (BigDecimal.class.equals(clazz)) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>} else if (BigDecimal.class.equals(clazz)) {
     return new BigDecimal(value.toString());</code></pre></div>
 <p>Same value, same scale, same sinks. The reproduction asserts that both entry points produce an identical object, which is why the test lives in the JSON plugin module: it is the one place that sees both struts2-core and the plugin.</p>
 <h2 id="section-measurements">Measurements</h2>
 <p>One self-contained JUnit test, no servlet container and no network. Default heap for the project&#39;s own test run is 1536 MB.</p>
-<div class="code-block"><div class="code-label"><span>text</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>payload: &quot;1E20000000&quot;  (10 bytes, no URL-encoding required)
+<div class="code-block" data-kind="output"><div class="code-label"><span>text</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>payload: &quot;1E20000000&quot;  (10 bytes, no URL-encoding required)
   ENTRY 1 form parameter  -&gt; NumberConverter  : precision=1 scale=-20000000
   ENTRY 2 JSON body       -&gt; JSONPopulator    : precision=1 scale=-20000000
   StringConverter (bounded by WW-5828)                        11 chars      0 ms  BOUNDED
@@ -88,7 +88,7 @@ parsedMessageParameters.add(val);</code></pre></div>
   validation error message (value only REJECTED)      26,666,704 chars    854 ms  UNBOUNDED
   5 numeric fields in ONE request                    133,333,520 chars   3935 ms  UNBOUNDED</code></pre></div>
 <p>Same file, one more byte in the parameter:</p>
-<div class="code-block"><div class="code-label"><span>text</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>payload: &quot;1E200000000&quot;  (11 bytes)
+<div class="code-block" data-kind="output"><div class="code-label"><span>text</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>payload: &quot;1E200000000&quot;  (11 bytes)
   StringConverter (bounded by WW-5828)                        12 chars      0 ms  BOUNDED
   &lt;s:number name=&quot;amount&quot;/&gt;                          266,666,667 chars   7218 ms  UNBOUNDED
 
@@ -99,7 +99,7 @@ java.lang.OutOfMemoryError: Java heap space
 <p>Two details that matter more than the ratio. The attacker never receives any of this: the string is assembled inside format.format() before a byte is written out, so the connection can be dropped the moment the request is sent and the server still pays in full. And the request is ten bytes in an entirely ordinary shape, so request-size limits, proxy body limits and rate limiting are all sized against something this does not use.</p>
 <h2 id="section-retention">The message can be made to persist</h2>
 <p>The amplified string does not have to be transient. With the store interceptor in the stack, a normal thing to have in a redirect-after-post flow, field errors are written into the HTTP session. The storage mode is read from a request parameter, and the switch is on by default:</p>
-<div class="code-block"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>private boolean allowRequestParameterSwitch = true;
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>private boolean allowRequestParameterSwitch = true;
 private String requestParameterSwitch = &quot;operationMode&quot;;
 private String operationMode = NONE;</code></pre></div>
 <p>So the attacker chooses retention. In the test the mode is set only through the request parameter, never through configuration, and the field errors appear in the session map at around 50 MB resident. That entry serializes to 26,667,151 bytes, which is what a persistent session manager writes to disk and what a replicated cluster pushes to every node.</p>
