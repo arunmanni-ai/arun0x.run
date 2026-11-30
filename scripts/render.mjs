@@ -33,7 +33,12 @@ export function renderBlocks(blocks, base = '') {
         usedIds.add(id);
         return `<h2 id="${headingId(id)}">${escapeHtml(block.text)}</h2>`;
       }
-      case 'code': return `<div class="code-block"><div class="code-label"><span>${escapeHtml(block.language || 'text')}</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>${escapeHtml(block.text)}</code></pre></div>`;
+      case 'code': {
+        const language = block.language || 'text';
+        // Output and transcripts are evidence; source is reference. They read differently.
+        const kind = ['text', 'output', 'console', 'shell'].includes(language) ? 'output' : 'source';
+        return `<div class="code-block" data-kind="${kind}"><div class="code-label"><span>${escapeHtml(language)}</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>${escapeHtml(block.text)}</code></pre></div>`;
+      }
       case 'list': {
         if (!Array.isArray(block.items)) throw new Error('List items must be an array.');
         return `<ul>${block.items.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;

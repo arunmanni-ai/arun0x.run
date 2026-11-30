@@ -30,3 +30,32 @@ for (const button of document.querySelectorAll('[data-copy-code]')) {
     }
   });
 }
+
+// Mark the section the reader is in, so the contents list is a position and not a menu.
+const tocLinks = [...document.querySelectorAll('.article-nav a')];
+if (tocLinks.length) {
+  const targets = tocLinks
+    .map(link => ({ link, heading: document.getElementById(decodeURIComponent(link.hash.slice(1))) }))
+    .filter(pair => pair.heading);
+  let active = null;
+  let queued = false;
+  function markCurrentSection() {
+    queued = false;
+    let current = targets[0];
+    for (const pair of targets) {
+      if (pair.heading.getBoundingClientRect().top <= 140) current = pair;
+    }
+    if (!current || current.link === active) return;
+    if (active) active.classList.remove('is-active');
+    current.link.classList.add('is-active');
+    active = current.link;
+  }
+  function scheduleMark() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(markCurrentSection);
+  }
+  addEventListener('scroll', scheduleMark, { passive: true });
+  addEventListener('resize', scheduleMark, { passive: true });
+  markCurrentSection();
+}

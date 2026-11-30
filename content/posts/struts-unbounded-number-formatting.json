@@ -194,20 +194,73 @@
     },
     {
       "type": "heading",
-      "id": "fix",
-      "text": "Fix"
+      "id": "what-shipped",
+      "text": "What shipped"
     },
     {
       "type": "paragraph",
-      "text": "I did not send a patch with the report, since SECURITY.md treats a fix as a disclosure. The approach I proposed was to lift MAX_INTEGER_DIGITS and integerDigits() out of StringConverter into a small stateless control in core and have every formatting site use it, so that the fourth path somebody adds later inherits the bound instead of repeating this."
+      "text": "The fix is WW-5836, landed on 7 November by Lukasz Lenart: one commit on main for 7.5.0, a second on the 6.x support branch for 6.13.0. I sent an approach rather than a patch, since Struts treats a fix as a disclosure. The shape of what shipped matches it, and in one place it goes further than I had worked out."
     },
     {
       "type": "paragraph",
-      "text": "Three things look like the obvious fix and are not. setMaximumIntegerDigits is not one: DecimalFormat honours it by dropping leading digits rather than rounding, so the application renders a numerically wrong amount. The size test has to be arithmetic on precision() and scale() in long, never a toString() length, or the check allocates the string it exists to prevent. And nothing can be cached per locale, because a formatter cache is how S2-074 and S2-078 happened."
+      "text": "The bound leaves StringConverter and becomes shared. The constant and the integer-digit arithmetic move into a new BigDecimalBounds that the converter, the number tag and message formatting all call:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "public static boolean exceedsMaxIntegerDigits(Object value) {\n    // long: precision - scale overflows int at the edge of the scale range\n    return value instanceof BigDecimal decimal && (long) decimal.precision() - decimal.scale() > MAX_INTEGER_DIGITS;\n}"
     },
     {
       "type": "paragraph",
-      "text": "For the message path specifically, substituting a compact String for the oversized argument breaks any message using {0,number}, because MessageFormat throws IllegalArgumentException when a number format element gets a String. Installing a delegating format at that argument index with setFormatByArgumentIndex passes through unchanged below the bound and emits the compact form above it. The cached MessageFormat is already cloned per call, so mutating the clone stays per-request."
+      "text": "That cast is the detail worth stopping on. precision() and scale() are both int, and scale reaches Integer.MIN_VALUE, so computing the integer-digit count in int overflows at exactly the range the attacker is steering into. A guard written the obvious way fails open on the values it exists to catch. It has to widen before it subtracts."
+    },
+    {
+      "type": "paragraph",
+      "text": "The number tag becomes a one-line fallback:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "String msg = BigDecimalBounds.exceedsMaxIntegerDigits(number) ? number.toString() : format.format(number);"
+    },
+    {
+      "type": "paragraph",
+      "text": "The commit message records why maximumIntegerDigits was not used instead: DecimalFormat applies it by dropping leading digits, so the tag would render a numerically wrong amount."
+    },
+    {
+      "type": "heading",
+      "id": "the-case-i-missed",
+      "text": "The case I did not account for"
+    },
+    {
+      "type": "paragraph",
+      "text": "Message arguments were the harder half, for the reason I had flagged: the argument cannot be swapped for a compact String, because a typed element like {0,number} rejects one. What landed is BoundedMessageFormat. Ordinary calls go to MessageFormat untouched, and only a call actually carrying an over-bound argument takes the slow path:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "static String format(MessageFormat messageFormat, Object[] args) {\n    if (args != null && Arrays.stream(args).anyMatch(BigDecimalBounds::exceedsMaxIntegerDigits)) {\n        return bound(messageFormat, args).format(args);\n    }\n    return messageFormat.format(args);\n}"
+    },
+    {
+      "type": "paragraph",
+      "text": "The slow path clones the MessageFormat and wraps each format element in a delegating format that passes values through unchanged below the bound and emits toString() above it. So far that is the design I proposed. Then there is ChoiceFormat."
+    },
+    {
+      "type": "paragraph",
+      "text": "MessageFormat re-parses the result of a ChoiceFormat element when that result contains a brace, and it decides whether to do so by checking the concrete type of the element's format. Wrap that element in anything else and the re-parse silently stops happening, so a nested pattern is no longer expanded. BoundedMessageFormat repeats the step by hand, re-entering itself with the bound applied to the nested pattern:"
+    },
+    {
+      "type": "code",
+      "language": "java",
+      "text": "if (original instanceof ChoiceFormat choice) {\n    String selected = choice.format(obj);\n    if (selected.indexOf('{') >= 0) {\n        return toAppendTo.append(BoundedMessageFormat.format(new MessageFormat(selected, locale), args));\n    }\n    return toAppendTo.append(selected);\n}"
+    },
+    {
+      "type": "paragraph",
+      "text": "My own suggestion, installing a delegating format through setFormatByArgumentIndex, would have walked straight into that and quietly broken nested choice patterns. The lesson generalises past this bug: a wrapper around a java.text.Format is not transparent, because MessageFormat branches on what its elements are, not only on what they do. The same commit also has to re-implement MessageFormat's own defaults for an untyped element, for the same reason."
+    },
+    {
+      "type": "paragraph",
+      "text": "Both questions I left open in the report are answered by what shipped. The bound stayed a constant rather than becoming configurable, and the StringConverter unification happened in the same change rather than a follow-up ticket."
     },
     {
       "type": "heading",
@@ -219,6 +272,7 @@
       "items": [
         "1 November 2026: reported to security@struts.apache.org with a self-contained reproduction.",
         "3 November 2026: confirmed as a vulnerability under the Struts security process.",
+        "7 November 2026: fixed as WW-5836 on main and on the 6.x support branch.",
         "30 November 2026: S2-085 and CVE-2026-133641 published. Fixed in 7.5.0 and 6.13.0."
       ]
     },
@@ -235,6 +289,16 @@
       "type": "link",
       "href": "https://cwiki.apache.org/confluence/display/WW/S2-085",
       "text": "Apache Struts security bulletin S2-085"
+    },
+    {
+      "type": "link",
+      "href": "https://github.com/apache/struts/commit/be683fb07ea16559d7017d47abb55a0ae85874bd",
+      "text": "WW-5836 on main, for 7.5.0"
+    },
+    {
+      "type": "link",
+      "href": "https://github.com/apache/struts/commit/87a53f7268bba1b13b67913cf3de74a5dfa494af",
+      "text": "WW-5836 on the 6.x support branch, for 6.13.0"
     }
   ]
 }
