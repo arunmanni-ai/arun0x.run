@@ -92,8 +92,8 @@ test('published articles build safely with a project base path and contents navi
     assert.ok(article.includes('href="#section-evidence"'));
     assert.ok(article.includes('id="section-evidence"'));
     assert.match(article, /href="\/arun0x\.run\/assets\/styles\.css\?v=[a-f0-9]{12}"/);
-    const home = await readFile(path.join(sandbox,'docs/index.html'),'utf8');
-    assert.ok(home.includes('href="/arun0x.run/archive/security-check/"'));
+    const archive = await readFile(path.join(sandbox,'docs/archive/index.html'),'utf8');
+    assert.ok(archive.includes('href="/arun0x.run/archive/security-check/"'));
     assert.ok(!article.includes('/first-investigation/'));
   } finally { await rm(sandbox,{recursive:true,force:true}); }
 });
