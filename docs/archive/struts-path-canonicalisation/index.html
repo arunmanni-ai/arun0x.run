@@ -15,7 +15,7 @@
 <meta property="og:description" content="A redundant URL decode sat directly upstream of a resource lookup in Struts static content serving. Four rounds of review moved the fix from rejecting bad paths to resolving them.">
 <meta property="og:url" content="https://arun0x.run/archive/struts-path-canonicalisation/">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/styles.css?v=62f93e154afa">
+<link rel="stylesheet" href="/assets/styles.css?v=27be7b996f61">
 
 <script src="/assets/site.js?v=d26a7c15903b" defer></script>
 </head>
@@ -25,7 +25,7 @@
 <p>The short version of each: static content paths are now resolved rather than filtered, the Include component no longer throws on a malformed path, and the XSLT template cache is no longer a data race.</p>
 <h2 id="section-the-second-decode">The decode that ran twice</h2>
 <p>DefaultStaticContentLoader.buildPath() joined a package prefix to a resource name and then decoded the result:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>protected String buildPath(String name, String packagePrefix) throws UnsupportedEncodingException {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>protected String buildPath(String name, String packagePrefix) throws UnsupportedEncodingException {
     String resourcePath;
     if (packagePrefix.endsWith(&quot;/&quot;) &amp;&amp; name.startsWith(&quot;/&quot;)) {
         resourcePath = packagePrefix + name.substring(1);
@@ -39,7 +39,7 @@
 <p>I want to be exact about what this is and is not. I did not demonstrate a file read on a shipping container, and the project did not treat it as a vulnerability. What it is: a decode with no reason to exist, sitting directly upstream of a path lookup, converting an encoding that should be inert into the one sequence the lookup must not see. That is a primitive waiting for a container quirk, and the honest fix is to delete it rather than to defend it.</p>
 <h2 id="section-the-denylist">The first version was a denylist</h2>
 <p>My first patch did the obvious thing. It left the decode alone and added a check that rejected paths containing traversal segments. The squashed commit history still reads as a record of being wrong in public:</p>
-<div class="code-block" data-kind="output"><div class="code-label"><span>text</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>Add path segment validation utility to StaticContentLoader
+<div class="code-block" data-kind="output"><div class="code-label"><span>text</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>Add path segment validation utility to StaticContentLoader
 Remove redundant URL decode in buildPath and reject malformed path segments early
 Use shared path segment validation in WebJar URL provider
 ...
@@ -53,7 +53,7 @@ Wire canonicalisePath into WebJar URL provider</code></pre></div>
 <h2 id="section-canonicalise">Canonicalise, then ask one question</h2>
 <p>The real problem is that a denylist answers the wrong question. It asks whether a path looks dangerous, and that question has as many answers as there are ways to spell dot-dot: encoded once, encoded twice, mixed separators, overlong forms, whatever the next container does. A canonicaliser asks what the path resolves to, which has exactly one answer, and then the caller asks whether that answer is inside the root.</p>
 <p>The fourth version does that and nothing else:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>public static Optional&lt;String&gt; canonicalisePath(String path) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>public static Optional&lt;String&gt; canonicalisePath(String path) {
     String normalised = path.replace(&#39;\\&#39;, &#39;/&#39;);
     Deque&lt;String&gt; segments = new ArrayDeque&lt;&gt;();
     for (String segment : normalised.split(&quot;/&quot;, -1)) {
@@ -72,14 +72,14 @@ Wire canonicalisePath into WebJar URL provider</code></pre></div>
 <h2 id="section-the-percent-2e-question">The %2e question, and why it is the wrong fix</h2>
 <p>The natural next move is to teach the canonicaliser about %2e. I proposed it. The review answer was better than the proposal: adding %2e rejection puts the denylist straight back, just inside a function with a nicer name, and it is unnecessary, because removing the redundant decode removes the only step in the pipeline that ever turned %2e%2e into dot-dot. After that the encoded form is not a traversal attempt, it is a filename that does not exist.</p>
 <p>The test states that as a property rather than as a rejection:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>public void testBuildPathDoesNotDecodePercentEncoding() {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>public void testBuildPathDoesNotDecodePercentEncoding() {
     String result = defaultStaticContentLoader.buildPath(&quot;/%2e%2e/secret&quot;, &quot;static/&quot;);
     assertEquals(&quot;static/%2e%2e/secret&quot;, result);
 }</code></pre></div>
 <p>Two statements, and they carry the whole argument. The encoded sequence is required to survive the method intact. A patch that caught it instead would be asserting that the decode is still there and that we are now guarding its output, which is the design we were trying to leave.</p>
 <h2 id="section-what-landed">What the finished patch touches</h2>
 <p>buildPath loses the decode, loses its checked exception and becomes a join. The encoding field and its injected setter go with it, because nothing else used them. findStaticResource canonicalises before it branches on the webjars prefix:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>Optional&lt;String&gt; canonical = Validator.canonicalisePath(name);
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>Optional&lt;String&gt; canonical = Validator.canonicalisePath(name);
 if (canonical.isEmpty()) {
     LOG.debug(&quot;Rejecting static resource request: path escapes intended scope&quot;);
     sendNotFound(response);
@@ -87,7 +87,7 @@ if (canonical.isEmpty()) {
 }
 name = &quot;/&quot; + canonical.get();</code></pre></div>
 <p>The WebJar URL provider had grown its own copy of the same idea, and it was worse than the one in the loader:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>if (normalized.contains(&quot;\\&quot;)) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>if (normalized.contains(&quot;\\&quot;)) {
     return Optional.empty();
 }
 for (String segment : normalized.split(&quot;/&quot;)) {
@@ -101,17 +101,17 @@ for (String segment : normalized.split(&quot;/&quot;)) {
 <p>Seven files, nineteen commits, and almost nothing in it that I would have written on the first day.</p>
 <h2 id="section-include-crash">Include: a crash where a clamp belonged</h2>
 <p>Include.getContextRelativePath() normalised dot-dot segments with java.util.Stack:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>if (part.equals(&quot;..&quot;)) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>if (part.equals(&quot;..&quot;)) {
     stack.pop();
 } else {
     stack.push(part);
 }</code></pre></div>
 <p>Stack.pop() on an empty stack throws EmptyStackException, and that is unchecked. A path with more dot-dot segments than it has components, say /../../../other/resource.jsp, reaches that line with nothing left to pop. Malformed input throws out of a path normaliser, which is not a behaviour anybody chose.</p>
 <p>What makes it worth fixing rather than noting is the line above it that builds the string:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>returnValue = uri.substring(0, uri.lastIndexOf(&#39;/&#39;)) + &#39;/&#39; + relativePath;</code></pre></div>
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>returnValue = uri.substring(0, uri.lastIndexOf(&#39;/&#39;)) + &#39;/&#39; + relativePath;</code></pre></div>
 <p>uri there is the request&#39;s own servlet path, and the value attribute itself is resolved through findString, so it can be an OGNL expression read off the value stack. The path being normalised is not necessarily a constant typed by the JSP author: the string reaching the pop can be assembled partly from request data rather than written out in full on the page.</p>
 <p>The fix is an ArrayDeque, a guard and a clamp at root:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>if (part.equals(&quot;..&quot;)) {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>if (part.equals(&quot;..&quot;)) {
     if (!segments.isEmpty()) {
         segments.pop();
     }
@@ -120,12 +120,12 @@ for (String segment : normalized.split(&quot;/&quot;)) {
 }</code></pre></div>
 <h2 id="section-the-regression">The regression I put in my own branch</h2>
 <p>Swapping Stack for ArrayDeque is not a drop-in, and I found that out the slow way. Stack extends Vector and iterates in insertion order. ArrayDeque used as a stack iterates most recently pushed first. The original loop walked stack.elementAt(i) upward, which is oldest first; my for-each walked newest first, and car/view.jsp came back out as view.jsp/car.</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>Iterator&lt;String&gt; it = segments.descendingIterator();
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>Iterator&lt;String&gt; it = segments.descendingIterator();
 while (it.hasNext()) {
     flatPathBuffer.append(&quot;/&quot;).append(it.next());
 }</code></pre></div>
 <p>A test caught it, not a careful reading, and the same test file is the only reason I know the clamp is right:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>public void testGetContextRelativePathAllDotDot() {
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>public void testGetContextRelativePathAllDotDot() {
     // All segments are &quot;..&quot; - should resolve to root
     String result = Include.getContextRelativePath(request, &quot;/a/../../..&quot;);
     assertEquals(&quot;/&quot;, result);
@@ -133,24 +133,24 @@ while (it.hasNext()) {
 <p>That case also found an empty buffer at the end, so the method now returns a root slash instead of an empty string.</p>
 <h2 id="section-xslt-cache">XSLT: the race was not the interesting part</h2>
 <p>The XSLT template cache was a plain HashMap read outside the lock that guarded it:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>private static final Map&lt;String, Templates&gt; templatesCache;
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>private static final Map&lt;String, Templates&gt; templatesCache;
 
 static {
     templatesCache = new HashMap&lt;&gt;();
 }</code></pre></div>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>Templates templates = templatesCache.get(path);
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>Templates templates = templatesCache.get(path);
 
 if (noCache || (templates == null)) {
     synchronized (templatesCache) {</code></pre></div>
 <p>An unsynchronised get racing a synchronized put on a plain HashMap is a data race with a well-known worst case: a concurrent resize on older JDKs could leave a cycle in a bucket and spin a core indefinitely. On a current JDK it is the quieter version, a stale or partially published view. ConcurrentHashMap plus a re-check inside the lock is the ordinary answer, and the re-check is what stops two threads that miss together from both compiling the same stylesheet.</p>
 <p>The part I had not gone looking for is on the write side. noCache is a per-result setting, and before the patch a result configured with noCache=true recompiled for itself and then still ran the put at the end of the block, overwriting the shared entry that every cached caller of that path was using. The fix is one line and a brace:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>templates = factory.newTemplates(new StreamSource(resource.openStream()));
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>templates = factory.newTemplates(new StreamSource(resource.openStream()));
 if (!noCache) {
     templatesCache.put(path, templates);
 }</code></pre></div>
 <p>A concurrency fix turned up a correctness bug, which is the usual direction. You slow down enough to reason about two threads and you notice something that was already wrong with one.</p>
 <p>The test for the race has to force the window rather than wait for it. It wraps the TransformerFactory so that newTemplates parks on a latch, starts a second thread while the first is holding the lock mid-compile, and then asserts the two things that matter:</p>
-<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre><code>TestCase.assertEquals(&quot;Templates should be compiled exactly once despite the concurrent miss&quot;,
+<div class="code-block" data-kind="source"><div class="code-label"><span>java</span><button type="button" data-copy-code hidden aria-label="Copy code">Copy</button></div><pre tabindex="0"><code>TestCase.assertEquals(&quot;Templates should be compiled exactly once despite the concurrent miss&quot;,
         1, compileCount.get());
 TestCase.assertSame(&quot;Both callers should observe the same cached Templates instance&quot;,
         compiled[0], compiled[1]);</code></pre></div>
